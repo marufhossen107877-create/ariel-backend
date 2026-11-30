@@ -18,6 +18,15 @@ class ChatRequest(BaseModel):
     message: str
 
 
+class MemoryRequest(BaseModel):
+    key: str
+    value: str
+
+
+class MemoryDeleteRequest(BaseModel):
+    key: str
+
+
 def get_db():
     conn = sqlite3.connect(DB_PATH, timeout=20)
 
@@ -75,11 +84,6 @@ def save_message(role, message):
 
 
 def save_memory(key, value):
-    value = value.strip()
-
-    if not value:
-        return
-
     conn = get_db()
 
     conn.execute("""
@@ -106,42 +110,23 @@ def get_memories():
 
 
 def learn_memory(message):
-    # Bengali and English name detection
     patterns = [
-        r"আমার নাম\s+(.+)",
-        r"my name is\s+(.+)",
-        r"i am called\s+(.+)"
+        (r"আমার নাম\s+(.+)", "name"),
+        (r"my name is\s+(.+)", "name"),
+        (r"মনে রেখো\s+(.+)", "personal_note"),
+        (r"remember that\s+(.+)", "personal_note")
     ]
 
-    for pattern in patterns:
+    for pattern, key in patterns:
         match = re.search(pattern, message, re.IGNORECASE)
 
         if match:
-            name = match.group(1).strip()
-            name = re.split(r"[।.!?\n]", name)[0].strip()
+            value = match.group(1).strip()
+            value = re.split(r"[।.!?\n]", value)[0].strip()
 
-            if name:
-                save_memory("name", name)
-            break
+            if value:
+                save_memory(key, value)
 
-    # Explicit memory instruction
-    remember_patterns = [
-        r"মনে রেখো\s+(.+)",
-        r"মনে রাখবে\s+(.+)",
-        r"remember that\s+(.+)",
-        r"remember\s+(.+)"
-    ]
-
-    for pattern in remember_patterns:
-        match = re.search(
-            pattern, message, re.IGNORECASE
-        )
-
-        if match:
-            fact = match.group(1).strip()
-
-            if fact:
-                save_memory("personal_note", fact)
             break
 
 
@@ -165,6 +150,53 @@ def view_memory():
             {"key": key, "value": value}
             for key, value in memories
         ]
+    }
+
+
+@app.post("/memory/update")
+def update_memory(data: MemoryRequest):
+    key = data.key.strip()
+    value = data.value.strip()
+
+    if not key or not value:
+        raise HTTPException(
+            status_code=400,
+            detail="Key and value cannot be empty"
+        )
+
+    save_memory(key, value)
+
+    return {
+        "status": "updated",
+        "key": key,
+        "value": value
+    }
+
+
+@app.post("/memory/delete")
+def delete_memory(data: MemoryDeleteRequest):
+    key = data.key.strip()
+
+    if not key:
+        raise HTTPException(
+            status_code=400,
+            detail="Key cannot be empty"
+        )
+
+    conn = get_db()
+
+    cursor = conn.execute(
+        "DELETE FROM personal_memory WHERE memory_key = ?",
+        (key,)
+    )
+
+    conn.commit()
+    deleted = cursor.rowcount
+    conn.close()
+
+    return {
+        "status": "deleted" if deleted else "not_found",
+        "key": key
     }
 
 
@@ -194,10 +226,8 @@ def chat(data: ChatRequest):
         f"v1beta/models/{model}:generateContent"
     )
 
-    # Learn explicit personal facts
     learn_memory(message)
 
-    # Load saved personal memories
     memories = get_memories()
 
     memory_text = "\n".join(
@@ -217,9 +247,9 @@ def chat(data: ChatRequest):
     - Give clear and useful answers.
 
     PERSONAL MEMORY:
-    {memory_text if memory_text else "No personal memories saved yet."}
+    {memory_text if memory_text else "No memories saved."}
 
-    Use saved personal memories when relevant.
+    Use saved memories when relevant.
     Never invent personal facts.
     """
 
@@ -270,7 +300,6 @@ def chat(data: ChatRequest):
         return {"reply": answer}
 
     except urllib.error.HTTPError as e:
-
         error_body = e.read().decode(
             "utf-8", errors="replace"
         )
@@ -283,7 +312,6 @@ def chat(data: ChatRequest):
         )
 
     except Exception as e:
-
         print("ARIEL ERROR:", str(e))
 
         raise HTTPException(
