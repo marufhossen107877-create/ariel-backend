@@ -63,6 +63,7 @@ def chat(data: ChatRequest):
 
         return {"reply": answer}
 
-    except urllib.error.HTTPError:
-        raise HTTPException(502, "Gemini API request failed")
-
+    except urllib.error.HTTPError as e:
+    error_body = e.read().decode("utf-8", errors="replace")
+    print("GEMINI ERROR:", e.code, error_body)
+    raise HTTPException(502, f"Gemini API Error: {e.code}")
