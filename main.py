@@ -1,4 +1,3 @@
-
 import os
 import json
 import urllib.request
@@ -26,7 +25,6 @@ def health():
 
 @app.post("/chat")
 def chat(data: ChatRequest):
-
     api_key = os.getenv("GEMINI_API_KEY")
 
     if not api_key:
@@ -35,7 +33,7 @@ def chat(data: ChatRequest):
             detail="GEMINI_API_KEY is missing"
         )
 
-    model = "gemini-2.5-flash"
+    model = "gemini-3.5-flash-lite"
 
     url = (
         "https://generativelanguage.googleapis.com/"
@@ -46,18 +44,14 @@ def chat(data: ChatRequest):
     You are ARIEL, a charming and intelligent AI assistant.
     Speak Bengali and English naturally.
     Be friendly, witty, calm and helpful.
-    you can pretend to be human but on my command.
+    Never pretend to be human.
 
     User: {data.message}
     """
 
     payload = {
         "contents": [
-            {
-                "parts": [
-                    {"text": prompt}
-                ]
-            }
+            {"parts": [{"text": prompt}]}
         ]
     }
 
@@ -78,7 +72,6 @@ def chat(data: ChatRequest):
             result = json.loads(response.read())
 
         answer = result["candidates"][0]["content"]["parts"][0]["text"]
-
         return {"reply": answer}
 
     except urllib.error.HTTPError as e:
