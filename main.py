@@ -130,18 +130,151 @@ def learn_memory(message):
             break
 
 
+def get_search_sources(result):
+    sources = []
+    seen = set()
+
+    try:
+        candidates = result.get("candidates", [])
+
+        if not candidates:
+            return sources
+
+        metadata = candidates[0].get(
+            "groundingMetadata", {}
+        )
+
+        chunks = metadata.get("groundingChunks", [])
+
+        for chunk in chunks:
+            web = chunk.get("web", {})
+
+            title = web.get("title", "Web Source")
+            uri = web.get("uri", "")
+
+            if uri and uri not in seen:
+                seen.add(uri)
+                sources.append({
+                    "title": title,
+                    "uri": uri
+                })
+
+    except Exception as e:
+        print("SOURCE ERROR:", str(e))
+
+    return sources
+
+
+def generate_reply(message, system_instruction, history):
+
+    api_key = os.getenv("GEMINI_API_KEY")
+
+    model = "gemini-3.5-flash-lite"
+
+    url = (
+        "https://generativelanguage.googleapis.com/"
+        f"v1beta/models/{model}:generateContent"
+    )
+
+    contents = []
+
+    for role, old_message in history:
+        contents.append({
+            "role": role,
+            "parts": [{"text": old_message}]
+        })
+
+    contents.append({
+        "role": "user",
+        "parts": [{"text": message}]
+    })
+
+    payload = {
+        "systemInstruction": {
+            "parts": [{"text": system_instruction}]
+        },
+
+        "contents": contents,
+
+        # GOOGLE SEARCH GROUNDING
+        "tools": [
+            {
+                "googleSearch": {}
+            }
+        ]
+    }
+
+    request = urllib.request.Request(
+        url,
+        data=json.dumps(payload).encode("utf-8"),
+        headers={
+            "Content-Type": "application/json",
+            "x-goog-api-key": api_key
+        },
+        method="POST"
+    )
+
+    with urllib.request.urlopen(
+        request, timeout=60
+    ) as response:
+
+        result = json.loads(response.read())
+
+    candidates = result.get("candidates", [])
+
+    if not candidates:
+        raise Exception("Gemini returned no answer.")
+
+    parts = candidates[0].get(
+        "content", {}
+    ).get("parts", [])
+
+    answer_parts = []
+
+    for part in parts:
+        if "text" in part:
+            answer_parts.append(part["text"])
+
+    answer = "\n".join(answer_parts).strip()
+
+    if not answer:
+        raise Exception("Gemini returned an empty answer.")
+
+    sources = get_search_sources(result)
+
+    if sources:
+        answer += "\n\nSources:\n"
+
+        for source in sources[:5]:
+            answer += (
+                "\n- "
+                + source["title"]
+                + "\n  "
+                + source["uri"]
+            )
+
+    return answer
+
+
 @app.get("/")
 def home():
-    return {"status": "ARIEL AI is online!"}
+    return {
+        "status": "ARIEL AI is online!",
+        "internet_search": "Google Search Grounding enabled"
+    }
 
 
 @app.get("/health")
 def health():
-    return {"status": "OK"}
+    return {
+        "status": "OK",
+        "internet_search": "enabled"
+    }
 
 
 @app.get("/memory")
 def view_memory():
+
     memories = get_memories()
 
     return {
@@ -155,6 +288,7 @@ def view_memory():
 
 @app.post("/memory/update")
 def update_memory(data: MemoryRequest):
+
     key = data.key.strip()
     value = data.value.strip()
 
@@ -175,6 +309,7 @@ def update_memory(data: MemoryRequest):
 
 @app.post("/memory/delete")
 def delete_memory(data: MemoryDeleteRequest):
+
     key = data.key.strip()
 
     if not key:
@@ -219,13 +354,6 @@ def chat(data: ChatRequest):
             detail="GEMINI_API_KEY is missing"
         )
 
-    model = "gemini-3.5-flash-lite"
-
-    url = (
-        "https://generativelanguage.googleapis.com/"
-        f"v1beta/models/{model}:generateContent"
-    )
-
     learn_memory(message)
 
     memories = get_memories()
@@ -238,13 +366,25 @@ def chat(data: ChatRequest):
     system_instruction = f"""
     You are ARIEL, a personal AI assistant.
 
-    Personality:
+    PERSONALITY:
     - Friendly, charming and intelligent.
     - Calm, witty and helpful.
     - Speak naturally in Bengali and English.
     - Reply in the language used by the user.
     - Never pretend to be human.
     - Give clear and useful answers.
+
+    INTERNET SEARCH:
+    - You have access to Google Search.
+    - Search the web when the user asks for current,
+      latest, recent or time-sensitive information.
+    - Search when reliable up-to-date facts are needed.
+    - Do not search unnecessarily for simple conversation,
+      basic explanations or creative writing.
+    - Never pretend you searched if you did not.
+    - Use information from search results carefully.
+    - Mention uncertainty when sources disagree.
+    - Include relevant source information in your answer.
 
     PERSONAL MEMORY:
     {memory_text if memory_text else "No memories saved."}
@@ -255,51 +395,24 @@ def chat(data: ChatRequest):
 
     history = get_history()
 
-    contents = []
-
-    for role, old_message in history:
-        contents.append({
-            "role": role,
-            "parts": [{"text": old_message}]
-        })
-
-    contents.append({
-        "role": "user",
-        "parts": [{"text": message}]
-    })
-
-    payload = {
-        "systemInstruction": {
-            "parts": [{"text": system_instruction}]
-        },
-        "contents": contents
-    }
-
-    request = urllib.request.Request(
-        url,
-        data=json.dumps(payload).encode("utf-8"),
-        headers={
-            "Content-Type": "application/json",
-            "x-goog-api-key": api_key
-        },
-        method="POST"
-    )
-
     try:
-        with urllib.request.urlopen(
-            request, timeout=45
-        ) as response:
 
-            result = json.loads(response.read())
-
-        answer = result["candidates"][0]["content"]["parts"][0]["text"]
+        answer = generate_reply(
+            message,
+            system_instruction,
+            history
+        )
 
         save_message("user", message)
         save_message("model", answer)
 
-        return {"reply": answer}
+        return {
+            "reply": answer,
+            "internet_search": "enabled"
+        }
 
     except urllib.error.HTTPError as e:
+
         error_body = e.read().decode(
             "utf-8", errors="replace"
         )
@@ -312,6 +425,7 @@ def chat(data: ChatRequest):
         )
 
     except Exception as e:
+
         print("ARIEL ERROR:", str(e))
 
         raise HTTPException(
