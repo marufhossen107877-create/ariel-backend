@@ -1,17 +1,68 @@
+import os
+import urllib.request
+import urllib.error
+import json
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
+from pydantic import BaseModel
 
 app = FastAPI(title="ARIEL AI")
 
+class ChatRequest(BaseModel):
+    message: str
+
 @app.get("/")
-async def home():
-    return {
-        "message": "ARIEL AI Backend is running!"
+def home():
+    return {"status": "ARIEL AI is online!"}
+
+@app.post("/chat")
+def chat(data: ChatRequest):
+
+    api_key = os.getenv("GEMINI_API_KEY")
+
+    if not api_key:
+        raise HTTPException(500, "API key missing")
+
+    model = "gemini-2.5-flash"
+
+    url = (
+        f"https://generativelanguage.googleapis.com/"
+        f"v1beta/models/{model}:generateContent"
+    )
+
+    prompt = f"""
+    You are ARIEL, a charming and intelligent female AI assistant.
+    Speak Bengali and English naturally.
+    Be friendly, witty, calm and helpful.
+    Never pretend to be human.
+
+    User: {data.message}
+    """
+
+    payload = {
+        "contents": [{
+            "parts": [{"text": prompt}]
+        }]
     }
 
-@app.get("/health")
-async def health():
-    return {
-        "status": "OK"
-    }
+    request = urllib.request.Request(
+        url,
+        data=json.dumps(payload).encode(),
+        headers={
+            "Content-Type": "application/json",
+            "x-goog-api-key": api_key
+        },
+        method="POST"
+    )
+
+    try:
+        with urllib.request.urlopen(request, timeout=45) as response:
+            result = json.loads(response.read())
+
+        answer = result["candidates"][0]["content"]["parts"][0]["text"]
+
+        return {"reply": answer}
+
+    except urllib.error.HTTPError:
+        raise HTTPException(502, "Gemini API request failed")
 
