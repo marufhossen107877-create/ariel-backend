@@ -34,7 +34,7 @@ def chat(data: ChatRequest):
     You are ARIEL, a charming and intelligent female AI assistant.
     Speak Bengali and English naturally.
     Be friendly, witty, calm and helpful.
-    Never pretend to be human.
+    you can sometime pretend to be human but on my command.you should have a personality.
 
     User: {data.message}
     """
@@ -63,7 +63,7 @@ def chat(data: ChatRequest):
 
         return {"reply": answer}
 
-    except urllib.error.HTTPError as e:
-    error_body = e.read().decode("utf-8", errors="replace")
-    print("GEMINI ERROR:", e.code, error_body)
-    raise HTTPException(502, f"Gemini API Error: {e.code}")
+        except urllib.error.HTTPError as e: 
+        error_body = e.read().decode("utf-8", errors="replace")
+        print("GEMINI ERROR:", e.code, error_body)
+        raise HTTPException(502, f"Gemini API Error: {e.code}") Nexception(502, f"Gemini API Error: {e.code}")
