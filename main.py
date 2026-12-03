@@ -13,6 +13,9 @@ app = FastAPI(title="ARIEL AI")
 
 DB_PATH = os.getenv("DATABASE_PATH", "ariel_memory.db")
 
+GROQ_URL = "https://api.groq.com/openai/v1/chat/completions"
+GROQ_MODEL = "openai/gpt-oss-120b"
+
 
 class ChatRequest(BaseModel):
     message: str
@@ -59,6 +62,7 @@ def get_history():
     """).fetchall()
 
     conn.close()
+
     return list(reversed(rows))
 
 
@@ -130,128 +134,78 @@ def learn_memory(message):
             break
 
 
-def get_search_sources(result):
-    sources = []
-    seen = set()
-
-    try:
-        candidates = result.get("candidates", [])
-
-        if not candidates:
-            return sources
-
-        metadata = candidates[0].get(
-            "groundingMetadata", {}
-        )
-
-        chunks = metadata.get("groundingChunks", [])
-
-        for chunk in chunks:
-            web = chunk.get("web", {})
-
-            title = web.get("title", "Web Source")
-            uri = web.get("uri", "")
-
-            if uri and uri not in seen:
-                seen.add(uri)
-                sources.append({
-                    "title": title,
-                    "uri": uri
-                })
-
-    except Exception as e:
-        print("SOURCE ERROR:", str(e))
-
-    return sources
-
-
 def generate_reply(message, system_instruction, history):
 
-    api_key = os.getenv("GEMINI_API_KEY")
+    api_key = os.getenv("GROQ_API_KEY")
 
-    model = "gemini-3.5-flash-lite"
+    if not api_key:
+        raise Exception("GROQ_API_KEY is missing")
 
-    url = (
-        "https://generativelanguage.googleapis.com/"
-        f"v1beta/models/{model}:generateContent"
-    )
-
-    contents = []
+    messages = [
+        {
+            "role": "system",
+            "content": system_instruction
+        }
+    ]
 
     for role, old_message in history:
-        contents.append({
-            "role": role,
-            "parts": [{"text": old_message}]
-        })
 
-    contents.append({
+        # পুরোনো Gemini history-ও সমর্থন করবে
+        if role == "model":
+            role = "assistant"
+
+        if role in ("user", "assistant"):
+            messages.append({
+                "role": role,
+                "content": old_message
+            })
+
+    messages.append({
         "role": "user",
-        "parts": [{"text": message}]
+        "content": message
     })
 
     payload = {
-        "systemInstruction": {
-            "parts": [{"text": system_instruction}]
-        },
-
-        "contents": contents,
-
-        # GOOGLE SEARCH GROUNDING
-        "tools": [
-            {
-                "googleSearch": {}
-            }
-        ]
+        "model": GROQ_MODEL,
+        "messages": messages
     }
 
     request = urllib.request.Request(
-        url,
+        GROQ_URL,
         data=json.dumps(payload).encode("utf-8"),
         headers={
             "Content-Type": "application/json",
-            "x-goog-api-key": api_key
+            "Authorization": f"Bearer {api_key}"
         },
         method="POST"
     )
 
     with urllib.request.urlopen(
-        request, timeout=60
+        request, timeout=90
     ) as response:
 
         result = json.loads(response.read())
 
-    candidates = result.get("candidates", [])
+    choices = result.get("choices", [])
 
-    if not candidates:
-        raise Exception("Gemini returned no answer.")
+    if not choices:
+        raise Exception("Groq returned no answer.")
 
-    parts = candidates[0].get(
-        "content", {}
-    ).get("parts", [])
+    answer = choices[0].get(
+        "message", {}
+    ).get("content", "")
 
-    answer_parts = []
+    if isinstance(answer, list):
+        answer = "\n".join(
+            item.get("text", "")
+            for item in answer
+            if isinstance(item, dict)
+        )
 
-    for part in parts:
-        if "text" in part:
-            answer_parts.append(part["text"])
-
-    answer = "\n".join(answer_parts).strip()
+    answer = str(answer).strip()
 
     if not answer:
-        raise Exception("Gemini returned an empty answer.")
-
-    sources = get_search_sources(result)
-
-    if sources:
-        answer += "\n\nSources:\n"
-
-        for source in sources[:5]:
-            answer += (
-                "\n- "
-                + source["title"]
-                + "\n  "
-                + source["uri"]
-            )
+        raise Exception("Groq returned an empty answer.")
 
     return answer
 
@@ -260,7 +214,9 @@ def generate_reply(message, system_instruction, history):
 def home():
     return {
         "status": "ARIEL AI is online!",
-        "internet_search": "Google Search Grounding enabled"
+        "ai_provider": "Groq",
+        "model": GROQ_MODEL,
+        "internet_search": "not_configured"
     }
 
 
@@ -268,7 +224,8 @@ def home():
 def health():
     return {
         "status": "OK",
-        "internet_search": "enabled"
+        "ai_provider": "Groq",
+        "internet_search": "not_configured"
     }
 
 
@@ -346,12 +303,12 @@ def chat(data: ChatRequest):
             detail="Message cannot be empty"
         )
 
-    api_key = os.getenv("GEMINI_API_KEY")
+    api_key = os.getenv("GROQ_API_KEY")
 
     if not api_key:
         raise HTTPException(
             status_code=500,
-            detail="GEMINI_API_KEY is missing"
+            detail="GROQ_API_KEY is missing"
         )
 
     learn_memory(message)
@@ -364,34 +321,35 @@ def chat(data: ChatRequest):
     )
 
     system_instruction = f"""
-    You are ARIEL, a personal AI assistant.
+You are ARIEL, a personal AI assistant.
 
-    PERSONALITY:
-    - Friendly, charming and intelligent.
-    - Calm, witty and helpful.
-    - Speak naturally in Bengali and English.
-    - Reply in the language used by the user.
-    - Never pretend to be human.
-    - Give clear and useful answers.
+PERSONALITY:
+- Friendly, charming and intelligent.
+- Calm, witty and helpful.
+- Speak naturally in Bengali and English.
+- Reply in the language used by the user.
+- Never pretend to be human.
+- Give clear and useful answers.
+- Address the user naturally.
 
-    INTERNET SEARCH:
-    - You have access to Google Search.
-    - Search the web when the user asks for current,
-      latest, recent or time-sensitive information.
-    - Search when reliable up-to-date facts are needed.
-    - Do not search unnecessarily for simple conversation,
-      basic explanations or creative writing.
-    - Never pretend you searched if you did not.
-    - Use information from search results carefully.
-    - Mention uncertainty when sources disagree.
-    - Include relevant source information in your answer.
+PERSONAL MEMORY:
+{memory_text if memory_text else "No memories saved."}
 
-    PERSONAL MEMORY:
-    {memory_text if memory_text else "No memories saved."}
+MEMORY RULES:
+- Use saved memories when relevant.
+- Never invent personal facts.
+- Do not claim to remember something that is not saved.
+- Respect the user's corrections.
 
-    Use saved memories when relevant.
-    Never invent personal facts.
-    """
+INTERNET:
+- Live web search is not currently configured.
+- Never pretend to have searched the internet.
+- Be honest if current information cannot be verified.
+
+IDENTITY:
+Your name is ARIEL.
+You are the user's personal AI assistant.
+"""
 
     history = get_history()
 
@@ -404,11 +362,13 @@ def chat(data: ChatRequest):
         )
 
         save_message("user", message)
-        save_message("model", answer)
+        save_message("assistant", answer)
 
         return {
             "reply": answer,
-            "internet_search": "enabled"
+            "ai_provider": "Groq",
+            "model": GROQ_MODEL,
+            "internet_search": "not_configured"
         }
 
     except urllib.error.HTTPError as e:
@@ -417,11 +377,20 @@ def chat(data: ChatRequest):
             "utf-8", errors="replace"
         )
 
-        print("GEMINI ERROR:", e.code, error_body)
+        print("GROQ ERROR:", e.code, error_body)
 
         raise HTTPException(
             status_code=502,
-            detail=f"Gemini API Error: {e.code}"
+            detail=f"Groq API Error: {e.code}"
+        )
+
+    except urllib.error.URLError as e:
+
+        print("NETWORK ERROR:", str(e))
+
+        raise HTTPException(
+            status_code=502,
+            detail="Could not connect to Groq API"
         )
 
     except Exception as e:
